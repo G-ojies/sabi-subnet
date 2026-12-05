@@ -10,6 +10,7 @@ Design and rationale: [PROPOSAL.md](PROPOSAL.md).
 - **Miner** (`sabi/miner.py`) answers with up to 3 ranked citations, each with a verbatim quote. The reference miner is BM25 (`sabi/retrieval.py`); miners compete by doing better.
 - **Scoring**: `0.55 × reciprocal rank + 0.30 × quote fidelity + 0.05 × latency (+ 0.10 optional answer judge)`, with two hard rules:
   - *Relevance gate*: if the hidden section isn't cited, the answer scores 0.
+  - *Proof gate*: the citation of the hidden section must carry a genuine 8 to 60 word quote, or the answer scores 0.
   - *Hallucination penalty*: a citation to a section that doesn't exist, or a quote that isn't in the cited section, zeroes the whole answer.
 - **Re-scoring** (`python -m sabi.rescore logs/*.jsonl`): scoring is deterministic, so anyone can recompute every logged score and check the validator.
 
@@ -26,16 +27,31 @@ Four miners of different quality, one validator, 150 questions, weights set ever
 
 `sabi.rescore` re-checked all 600 logged answers: 0 mismatches.
 
-Two mechanism flaws found and fixed while building, both covered by tests:
+Mechanism flaws found and fixed, all covered by tests (the third is in the next section):
 
 1. **Title leakage.** Questions written from section titles let a miner that only indexes titles beat full-text retrieval (95% vs 88% top-1). The offline generator now builds questions from distinctive words in the section body that are not in its title (title-only top-1 fell to 0%), and the LLM generator paraphrases into everyday English or Pidgin and discards anything sharing 6 consecutive words with the statute.
 2. **Paid for doing nothing.** Before the relevance gate, a miner returning random genuine quotes earned 0.39 of the maximum from the quote and latency terms. With the gate it earns 0.
+
+## Adversarial miners
+
+`tests/test_adversaries.py` runs miners that try to earn without doing the work, on 200 questions, through the same wire format a validator receives (honest scores 0.94):
+
+| Miner | Tries to | Mean score |
+|---|---|---|
+| `stuffer` | pad the answer with extra citations | 0.94, same as honest: padding gains nothing |
+| `popular` | skip retrieval, always cite the same three often-asked sections | 0.004 |
+| `paraphrase` | cite the right sections with quotes reworded by one word | 0, flagged as fabrication every time |
+| `noquote` | cite the right sections with no quotes | 0 (was 0.61 before the proof gate) |
+| `snippet` | quote 3-word real fragments that prove nothing | 0 (was 0.61 before the proof gate) |
+| copycat | relay the validator's question to an honest miner and return its answer | refused: miners only answer hotkeys with a validator permit (401) |
+
+The `noquote` and `snippet` miners found a real gap: without the proof gate they kept about 65% of an honest miner's reward while skipping the verified quote, which is the commodity. Validators also draw hidden targets from the OS random source, so miners can't predict them (`--seed` is for test runs only).
 
 ## Run it
 
 ```bash
 python -m venv .venv && .venv/bin/pip install bittensor==11.3.2 pytest
-.venv/bin/python -m pytest -q          # 12 tests: scoring, corpus, generator, incentive ordering
+.venv/bin/python -m pytest -q          # 19 tests: scoring, corpus, generator, incentive ordering, adversarial miners
 
 # local chain
 podman run -d --name sabi-localnet -p 9944:9944 ghcr.io/opentensor/subtensor-localnet:main

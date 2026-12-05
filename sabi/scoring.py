@@ -13,6 +13,11 @@ scores 0. Real quotes from the wrong law, returned quickly, are worth nothing to
 asking, so they must earn nothing (otherwise a miner returning random genuine quotes would
 collect the quote and latency shares without doing any retrieval).
 
+Proof gate: the citation of the hidden section must itself carry a genuine 8-60 word quote.
+A right section with no quote, or with a 3-word fragment that proves nothing, scores 0.
+Without this gate a miner skipping quotes kept about 65% of an honest miner's reward, and the
+verified quote is the commodity.
+
 Hallucination penalty: if any citation names a section that doesn't exist, or quotes text
 that isn't in the cited section, the whole response scores 0. Inventing law must never pay.
 
@@ -68,14 +73,16 @@ def score(
         if c.quote and not corpus.quote_in(sid, c.quote):
             return Score(0.0, 0.0, 0.0, 0.0, True, f"quote not found in {sid}")
 
-    retrieval = 0.0
+    retrieval, target_quote = 0.0, ""
     for rank, c in enumerate(cites, start=1):
         if f"{c.statute}:{c.section}" == target_id:
-            retrieval = 1.0 / rank
+            retrieval, target_quote = 1.0 / rank, c.quote
             break
 
     if retrieval == 0.0:
         return Score(0.0, 0.0, 0.0, 0.0, False, "target section not cited")
+    if not _quote_ok(corpus, target_id, target_quote):
+        return Score(0.0, retrieval, 0.0, 0.0, False, "target section cited without a quote that proves it")
 
     quote = sum(_quote_ok(corpus, f"{c.statute}:{c.section}", c.quote) for c in cites) / len(cites)
 

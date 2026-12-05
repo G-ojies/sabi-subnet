@@ -100,7 +100,9 @@ async def run(args) -> None:
     wallet = bt.Wallet(name=args.wallet, hotkey=args.hotkey)
     me = wallet.hotkey.ss58_address
     corpus = Corpus.load()
-    rng = random.Random(args.seed)
+    # Miners must not be able to predict the hidden section, so targets come from the OS
+    # random source unless a seed is given for a reproducible test run.
+    rng = random.Random(args.seed) if args.seed is not None else random.SystemRandom()
     gen = LLMGenerator.from_env(corpus, rng)
     logdir = Path(args.logdir)
     logdir.mkdir(parents=True, exist_ok=True)
@@ -172,7 +174,7 @@ def main() -> None:
     p.add_argument("--steps", type=int, default=0, help="0 = run forever")
     p.add_argument("--interval", type=float, default=2.0, help="seconds between steps")
     p.add_argument("--weights-every", type=int, default=10, help="steps to warm up before the first weights")
-    p.add_argument("--seed", type=int, default=None)
+    p.add_argument("--seed", type=int, default=None, help="reproducible targets (testing only: makes them predictable)")
     p.add_argument("--logdir", default="logs")
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")

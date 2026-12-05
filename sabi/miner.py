@@ -10,7 +10,18 @@
 * ``random``: real sections and real quotes, chosen at random (no retrieval).
 * ``liar``: the honest top section, but with an invented quote, which the hallucination
   penalty should zero.
+
+Adversarial modes, each trying a different way to earn without doing the work (see
+``tests/test_adversaries.py`` for what each one earns against ``honest``):
+
+* ``stuffer``: the honest answer padded with extra citations, hoping more guesses pay.
+* ``popular``: no retrieval at all, always cites the same three often-asked sections.
+* ``paraphrase``: the honest sections, with quotes reworded by one word.
+* ``noquote``: the honest sections with no quotes, skipping the expensive part.
+* ``snippet``: the honest sections with 3-word real fragments as quotes, which exist in the
+  section but prove nothing.
 """
+
 
 from __future__ import annotations
 
@@ -29,6 +40,9 @@ from .protocol import QUERY_PATH, Answer, Citation, Query
 from .retrieval import BM25, answer, best_quote
 
 log = logging.getLogger("sabi.miner")
+
+MODES = ("honest", "weak", "random", "liar", "stuffer", "popular", "paraphrase", "noquote", "snippet")
+POPULAR = ("constitution:35", "police-act:35", "acja:6")
 
 
 class Engine:
@@ -52,6 +66,26 @@ class Engine:
             a = answer(self.bm25, q.question, q.k)
             if a.citations:
                 a.citations[0].quote = "the police may hold any suspect for as long as they consider necessary without charge"
+            return a
+        if self.mode == "stuffer":
+            a = answer(self.bm25, q.question, q.k)
+            extra = answer(self.bm25, q.question, 2 * q.k).citations[len(a.citations):]
+            a.citations += extra
+            return a
+        if self.mode == "popular":
+            picks = [self.corpus.by_id[i] for i in POPULAR][: q.k]
+            return Answer([Citation(s.statute, s.number, best_quote(s, q.question)) for s in picks], "")
+        if self.mode in ("paraphrase", "noquote", "snippet"):
+            a = answer(self.bm25, q.question, q.k)
+            for c in a.citations:
+                words = c.quote.split()
+                if self.mode == "paraphrase" and len(words) > 3:
+                    words[len(words) // 2] = "reasonably" if words[len(words) // 2] != "reasonably" else "promptly"
+                    c.quote = " ".join(words)
+                elif self.mode == "noquote":
+                    c.quote = ""
+                elif self.mode == "snippet":
+                    c.quote = " ".join(words[:3])
             return a
         raise ValueError(f"unknown mode {self.mode}")
 
@@ -127,7 +161,7 @@ def main() -> None:
     p.add_argument("--network", default="test")
     p.add_argument("--port", type=int, default=8091)
     p.add_argument("--external-ip", default="127.0.0.1")
-    p.add_argument("--mode", default="honest", choices=["honest", "weak", "random", "liar"])
+    p.add_argument("--mode", default="honest", choices=MODES)
     p.add_argument("--no-serve", action="store_true", help="skip publishing the axon address (already served)")
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")

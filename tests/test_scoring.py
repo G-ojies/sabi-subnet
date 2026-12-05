@@ -62,9 +62,12 @@ def test_nonexistent_section_zeroes_everything():
     assert s.total == 0 and s.fabricated
 
 
-def test_quote_must_be_long_enough_to_count():
-    s = score(C, "acja:14", ans(("acja", 14, "A suspect who is arrested")), 0.3, 12)
-    assert s.retrieval == 1.0 and s.quote == 0.0 and not s.fabricated
+def test_right_section_without_proof_earns_nothing():
+    short = score(C, "acja:14", ans(("acja", 14, "A suspect who is arrested")), 0.3, 12)
+    none = score(C, "acja:14", ans(("acja", 14, "")), 0.3, 12)
+    for s in (short, none):
+        assert s.total == 0 and s.retrieval == 1.0 and not s.fabricated
+        assert s.reason.startswith("target section cited without a quote")
 
 
 def test_slow_answers_lose_only_the_latency_share():
