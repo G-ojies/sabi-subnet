@@ -28,9 +28,18 @@ echo "subnet netuid $NETUID"
 $B --network $NET hparams start --netuid "$NETUID" --wallet "$WALLET" --yes >/dev/null 2>&1 || true
 # Admin calls are refused inside a protected window around each epoch; with a 10-block tempo
 # that is most of the time, so keep trying (it usually lands within 15 tries).
+# Success is read back from chain storage: btcli's output is not a reliable signal.
+cr_enabled() {
+  $PY -c "import asyncio,bittensor as bt
+async def m():
+    async with bt.Subtensor('$NET') as c: print(await c.query(('SubtensorModule','CommitRevealWeightsEnabled'),[$NETUID]))
+asyncio.run(m())" 2>/dev/null | tail -1
+}
 for i in $(seq 1 60); do
-  if $B --network $NET hparams set --netuid "$NETUID" --name commit_reveal_weights_enabled --value 0 \
-       --wallet "$WALLET" --yes 2>&1 | grep -q "error"; then sleep 3; else echo "commit-reveal off (try $i)"; break; fi
+  $B --network $NET hparams set --netuid "$NETUID" --name commit_reveal_weights_enabled --value 0 \
+     --wallet "$WALLET" --yes >/dev/null 2>&1 || true
+  if [ "$(cr_enabled)" = "False" ]; then echo "commit-reveal off (try $i)"; break; fi
+  sleep 3
   [ "$i" = 60 ] && { echo "could not disable commit-reveal; rerun this script with netuid $NETUID"; exit 1; }
 done
 $PY scripts/localnet_register.py --wallet "$WALLET" --netuid "$NETUID" validator miner-honest miner-weak miner-random miner-liar

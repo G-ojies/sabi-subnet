@@ -27,6 +27,8 @@ Four miners of different quality, one validator, 150 questions, weights set ever
 
 `sabi.rescore` re-checked all 600 logged answers: 0 mismatches.
 
+Re-run on 6 Dec 2026 with signed answers and committed targets (60 steps, same four miners): every one of the 240 answers carried a valid miner signature, the audit passed (0 score, weight or proof failures), and the chain paid honest 3,926,911,600 rao and weak 173,111,277, with random and liar paid nothing. Testnet will use commit-reveal: the validator's `SetWeights` call switches to it automatically. This old local image lacks the storage that path needs, so the local runs turn commit-reveal off (the setup script now reads the setting back from the chain to confirm).
+
 Mechanism flaws found and fixed, all covered by tests (the third is in the next section):
 
 1. **Title leakage.** Questions written from section titles let a miner that only indexes titles beat full-text retrieval (95% vs 88% top-1). The offline generator now builds questions from distinctive words in the section body that are not in its title (title-only top-1 fell to 0%), and the LLM generator paraphrases into everyday English or Pidgin and discards anything sharing 6 consecutive words with the statute.
