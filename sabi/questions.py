@@ -48,6 +48,7 @@ class Task:
     target: Section
     question: str
     generator: str
+    style: str = ""  # "english" or "pidgin" for LLM questions
 
 
 def eligible(s: Section) -> bool:
@@ -119,9 +120,17 @@ class LLMGenerator(TemplateGenerator):
         "{style} Reply with the question only.\n\nSection ({title}):\n{text}"
     )
 
+    STYLES = {
+        "english": "Write it in plain everyday English.",
+        "pidgin": "Write it in Nigerian Pidgin English, the way people talk in Lagos (for example "
+                  "'Police don carry my brother go station since yesterday, dem fit hold am like that?').",
+    }
+
     def __init__(self, corpus: Corpus, rng: random.Random, *, api_key: str, base_url: str, model: str):
         super().__init__(corpus, rng)
         self.api_key, self.base_url, self.model = api_key, base_url.rstrip("/"), model
+        # Why questions fell back to templates, so a dead model or key is visible, not silent.
+        self.fallbacks: dict[str, int] = {}
 
     @classmethod
     def from_env(cls, corpus: Corpus, rng: random.Random) -> "TemplateGenerator":
@@ -131,32 +140,45 @@ class LLMGenerator(TemplateGenerator):
         return cls(
             corpus, rng, api_key=key,
             base_url=os.environ.get("SABI_LLM_BASE_URL", "https://api.groq.com/openai/v1"),
-            model=os.environ.get("SABI_LLM_MODEL", "llama-3.1-8b-instant"),
+            model=os.environ.get("SABI_LLM_MODEL", "openai/gpt-oss-20b"),
         )
 
-    def _ask(self, s: Section) -> str:
-        style = self.rng.choice(["Write it in plain English.", "Write it in Nigerian Pidgin English."])
-        body = json.dumps({
+    def _ask(self, s: Section, style: str) -> str:
+        params = {
             "model": self.model,
             "temperature": 0.9,
-            "max_tokens": 80,
-            "messages": [{"role": "user", "content": self.PROMPT.format(style=style, title=s.title, text=s.text[:3000])}],
-        }).encode()
+            "max_completion_tokens": 400,
+            "messages": [{"role": "user", "content": self.PROMPT.format(style=self.STYLES[style], title=s.title, text=s.text[:3000])}],
+        }
+        if self.model.startswith("openai/gpt-oss"):
+            params["reasoning_effort"] = "low"
         req = urllib.request.Request(
-            f"{self.base_url}/chat/completions", data=body,
+            f"{self.base_url}/chat/completions", data=json.dumps(params).encode(),
             headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json",
                      "User-Agent": "sabi-validator"},
         )
-        with urllib.request.urlopen(req, timeout=20) as r:
-            out = json.load(r)["choices"][0]["message"]["content"]
-        return out.strip().strip('"').splitlines()[0][:300]
+        with urllib.request.urlopen(req, timeout=30) as r:
+            out = json.load(r)["choices"][0]["message"]["content"] or ""
+        lines = [l for l in out.strip().strip('"').splitlines() if l.strip()]
+        q = lines[0].strip().strip('"') if lines else ""
+        half = len(q) // 2
+        if len(q) % 2 == 0 and q[:half] == q[half:]:  # the model sometimes repeats itself verbatim
+            q = q[:half]
+        return q[:300]
+
+    def _fallback(self, s: Section, why: str) -> Task:
+        self.fallbacks[why] = self.fallbacks.get(why, 0) + 1
+        return Task(s, self.question_for(s), "template")
 
     def next(self) -> Task:
         s = self.pick()
+        style = self.rng.choice(list(self.STYLES))
         try:
-            q = self._ask(s)
-            if len(q.split()) >= 4 and not shares_run(q, s.text):
-                return Task(s, q, self.name)
-        except Exception:
-            pass
-        return Task(s, self.question_for(s), "template")
+            q = self._ask(s, style)
+        except Exception as e:
+            return self._fallback(s, f"api: {type(e).__name__}")
+        if len(q.split()) < 4:
+            return self._fallback(s, "too short")
+        if shares_run(q, s.text):
+            return self._fallback(s, "copies the statute")
+        return Task(s, q, self.name, style)

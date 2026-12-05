@@ -145,7 +145,7 @@ async def run(args) -> None:
                     ema[uid] = (1 - ALPHA) * ema.get(uid, 0.0) + ALPHA * s.total
                     f.write(json.dumps({
                         "step": step, "time": time.time(), "uid": uid, "hotkey": hk,
-                        "question": task.question, "generator": task.generator, "target": task.target.id,
+                        "question": task.question, "generator": task.generator, "style": task.style, "target": task.target.id,
                         "answer": asdict(ans) if ans else None, "latency_s": round(lat, 4), "error": err,
                         "score": asdict(s),
                     }) + "\n")

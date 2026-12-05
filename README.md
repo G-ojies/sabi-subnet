@@ -47,11 +47,25 @@ Mechanism flaws found and fixed, all covered by tests (the third is in the next 
 
 The `noquote` and `snippet` miners found a real gap: without the proof gate they kept about 65% of an honest miner's reward while skipping the verified quote, which is the commodity. Validators also draw hidden targets from the OS random source, so miners can't predict them (`--seed` is for test runs only).
 
+## Question difficulty
+
+`scripts/question_bench.py` builds a held-out set (kept out of the repo so miners can't memorise it): for each hidden section, the offline template question and a question written by `openai/gpt-oss-20b` in everyday English or Nigerian Pidgin, filtered so it shares no 6-word run with the statute. Reference miners on 75 sections (5 Dec 2026):
+
+| Questions | BM25 miner: top-1 | top-3 | mean score | weak miner: mean score |
+|---|---|---|---|---|
+| Template | 0.85 | 0.99 | 0.945 | 0.213 |
+| LLM, English | 0.37 | 0.50 | 0.454 | 0.289 |
+| LLM, Pidgin | 0.32 | 0.43 | 0.397 | 0.162 |
+
+Template questions reuse the statute's own words, so plain keyword search nearly saturates them. Questions phrased the way people actually talk ("Police don hold my brother since yesterday, dem fit keep am like that?") halve the reference miner's score. That gap is what a better miner earns by doing better: semantic retrieval, rerankers, Pidgin query rewriting. Some LLM questions could fairly be answered by more than one section, so the ceiling is below 1.
+
+The validator uses LLM questions whenever `GROQ_API_KEY` (or `SABI_LLM_API_KEY`) is set and counts every fallback to templates by reason, so a dead model or key shows up instead of silently making the task easy. (That is how we found the previous default model had been retired.)
+
 ## Run it
 
 ```bash
 python -m venv .venv && .venv/bin/pip install bittensor==11.3.2 pytest
-.venv/bin/python -m pytest -q          # 19 tests: scoring, corpus, generator, incentive ordering, adversarial miners
+.venv/bin/python -m pytest -q          # 22 tests: scoring, corpus, generators, incentive ordering, adversarial miners
 
 # local chain
 podman run -d --name sabi-localnet -p 9944:9944 ghcr.io/opentensor/subtensor-localnet:main
