@@ -14,6 +14,12 @@ That catches the two ways a validator can cheat without lying about a single sco
 * weight copying: setting weights (for example copied from another validator) that its own
   queries do not support, or setting weights with no queries behind them at all.
 
+With proofs in the log (``sabi.proof``), it also checks that each hidden section matches the
+commitment sent before the miners answered, and that each answer carries the miner's hotkey
+signature over that exact query. An answer without a valid signature counts as 0, the rule the
+validator itself applies, so fabricated answers can't move the averages. Rows from older logs
+without proofs are re-scored but reported as unproven.
+
 ``--compare`` puts two validators' recomputed per-miner averages side by side and reports
 their rank agreement (Spearman). Honest validators asking different random questions of the
 same miners should agree closely.
@@ -30,6 +36,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from .corpus import Corpus
+from .proof import commitment, verify_answer
 from .protocol import Answer, Citation
 from .scoring import score
 
@@ -60,11 +67,14 @@ class Audit:
     score_mismatches: list[str] = field(default_factory=list)
     weight_sets: int = 0
     weight_mismatches: list[str] = field(default_factory=list)
+    proof_failures: list[str] = field(default_factory=list)
+    proven: int = 0
+    unproven: int = 0
     means: dict[int, float] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
-        return not self.score_mismatches and not self.weight_mismatches
+        return not self.score_mismatches and not self.weight_mismatches and not self.proof_failures
 
 
 def audit(rows: list[dict], corpus: Corpus) -> Audit:
@@ -87,12 +97,27 @@ def audit(rows: list[dict], corpus: Corpus) -> Audit:
             continue
         out.answers += 1
         a = row["answer"]
-        ans = Answer([Citation(**c) for c in a["citations"]], a.get("answer", "")) if a else None
-        s = score(corpus, row["target"], ans, row["latency_s"], TIMEOUT_S)
-        if abs(s.total - row["score"]["total"]) > TOL:
-            out.score_mismatches.append(f"step {row['step']} uid {row['uid']}: logged {row['score']['total']}, recomputed {s.total}")
-        ema[row["uid"]] = (1 - ALPHA) * ema.get(row["uid"], 0.0) + ALPHA * s.total
-        per_uid[row["uid"]].append(s.total)
+        ans = Answer([Citation(**c) for c in a["citations"]], a.get("answer", ""), a.get("signature", "")) if a else None
+        total = score(corpus, row["target"], ans, row["latency_s"], TIMEOUT_S).total
+        where = f"step {row['step']} uid {row['uid']}"
+        if "query" in row:
+            query = row["query"].encode()
+            sent = json.loads(query).get("target_commitment", "")
+            if sent != commitment(row["target"], row.get("salt", "")):
+                out.proof_failures.append(f"{where}: hidden section {row['target']} does not match the commitment sent to miners")
+            if ans is not None:
+                if verify_answer(row.get("hotkey", ""), query, ans):
+                    out.proven += 1
+                else:
+                    total = 0.0  # unsigned or forged answers earn nothing, as in the validator
+            if row.get("signed") and not verify_answer(row.get("hotkey", ""), query, ans):
+                out.proof_failures.append(f"{where}: logged as signed, but the signature does not verify")
+        else:
+            out.unproven += 1
+        if abs(total - row["score"]["total"]) > TOL:
+            out.score_mismatches.append(f"{where}: logged {row['score']['total']}, recomputed {total}")
+        ema[row["uid"]] = (1 - ALPHA) * ema.get(row["uid"], 0.0) + ALPHA * total
+        per_uid[row["uid"]].append(total)
     out.means = {u: sum(v) / len(v) for u, v in per_uid.items()}
     return out
 
@@ -134,9 +159,13 @@ def report(name: str, a: Audit) -> None:
         print(f"  SCORE MISMATCH {m}")
     for m in a.weight_mismatches[:20]:
         print(f"  WEIGHT MISMATCH {m}")
+    for m in a.proof_failures[:20]:
+        print(f"  PROOF FAILURE {m}")
     verdict = "PASS" if a.ok else "FAIL"
     print(f"{name}: {verdict}. {a.answers} answers re-scored ({len(a.score_mismatches)} mismatches), "
-          f"{a.weight_sets} weight sets checked ({len(a.weight_mismatches)} mismatches)")
+          f"{a.weight_sets} weight sets checked ({len(a.weight_mismatches)} mismatches), "
+          f"{a.proven} answers with valid miner signatures, {len(a.proof_failures)} proof failures"
+          + (f", {a.unproven} older rows without proofs" if a.unproven else ""))
     for uid in sorted(a.means):
         print(f"  uid {uid}: mean {a.means[uid]:.3f}")
 

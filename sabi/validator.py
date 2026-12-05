@@ -33,7 +33,8 @@ from .corpus import Corpus
 from .protocol import QUERY_PATH, Answer, Query
 from .questions import LLMGenerator
 from .rescore import ALPHA, TIMEOUT_S, to_weights  # shared with the audit, so both apply one rule
-from .scoring import score
+from .proof import commitment, new_salt, verify_answer
+from .scoring import Score, score
 
 log = logging.getLogger("sabi.validator")
 
@@ -119,7 +120,9 @@ async def run(args) -> None:
                 continue
 
             task = gen.next()
-            body = Query(task.question, corpus_sha256=corpus.sha256).to_bytes()
+            # Commit to the hidden section before asking, so it can't be changed after seeing answers.
+            salt = new_salt()
+            body = Query(task.question, corpus_sha256=corpus.sha256, target_commitment=commitment(task.target.id, salt)).to_bytes()
             loop = asyncio.get_running_loop()
             results = await asyncio.gather(*[
                 loop.run_in_executor(pool, query_one, wallet, hk, url, body) for _, hk, url in miners
@@ -128,12 +131,17 @@ async def run(args) -> None:
             line = []
             with logfile.open("a") as f:
                 for (uid, hk, _), (ans, lat, err) in zip(miners, results):
-                    s = score(corpus, task.target.id, ans, lat, TIMEOUT_S)
+                    signed = verify_answer(hk, body, ans)
+                    if ans is not None and not signed:
+                        s = Score(0.0, 0.0, 0.0, 0.0, False, "answer not signed by the miner's hotkey")
+                    else:
+                        s = score(corpus, task.target.id, ans, lat, TIMEOUT_S)
                     ema[uid] = (1 - ALPHA) * ema.get(uid, 0.0) + ALPHA * s.total
                     f.write(json.dumps({
                         "step": step, "time": time.time(), "uid": uid, "hotkey": hk,
                         "question": task.question, "generator": task.generator, "style": task.style, "target": task.target.id,
                         "answer": asdict(ans) if ans else None, "latency_s": round(lat, 4), "error": err,
+                        "query": body.decode(), "salt": salt, "signed": signed,
                         "score": asdict(s),
                     }) + "\n")
                     line.append(f"uid{uid}={s.total:.2f}" + ("!" if s.fabricated else ""))

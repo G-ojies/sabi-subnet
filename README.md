@@ -59,7 +59,14 @@ A validator can cheat without lying about a single score: by setting weights tha
 | Weight copier with a few token queries | Caught: the copied weights don't match its own averages |
 | One inflated score | Caught: recomputed score differs |
 
-Limit: the audit trusts that logged answers are what miners really sent. The next step is for miners to sign each answer with their hotkey (over the question and the answer), so a validator can't fabricate miner responses either.
+Two more ways to cheat are closed with proofs in every query and answer (`sabi/proof.py`):
+
+| Cheat | Defence | Test |
+|---|---|---|
+| Fabricate a miner's answer in the log | Each miner signs its answer with its hotkey over the exact query bytes; unsigned or forged answers score 0 in the validator and in the audit | `test_fabricated_answer_earns_nothing_and_is_caught` |
+| Pick the "hidden" section after seeing the answers (say, the one a friend's miner cited) | The validator sends `sha256(target \| salt)` in the query before asking and logs the salt; miners sign over that query, so the target can't move | `test_moving_the_hidden_section_after_seeing_answers_is_caught` |
+
+Logs from before proofs still audit, reported as unproven.
 
 ## Question difficulty
 
@@ -79,7 +86,7 @@ The validator uses LLM questions whenever `GROQ_API_KEY` (or `SABI_LLM_API_KEY`)
 
 ```bash
 python -m venv .venv && .venv/bin/pip install bittensor==11.3.2 pytest
-.venv/bin/python -m pytest -q          # 27 tests: scoring, corpus, generators, incentives, adversarial miners, validator audit
+.venv/bin/python -m pytest -q          # 30 tests: scoring, corpus, generators, incentives, adversarial miners, validator audit, proofs
 
 # local chain
 podman run -d --name sabi-localnet -p 9944:9944 ghcr.io/opentensor/subtensor-localnet:main

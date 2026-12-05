@@ -37,6 +37,7 @@ import bittensor as bt
 
 from .corpus import Corpus
 from .protocol import QUERY_PATH, Answer, Citation, Query
+from .proof import sign_answer
 from .retrieval import BM25, answer, best_quote
 
 log = logging.getLogger("sabi.miner")
@@ -90,7 +91,8 @@ class Engine:
         raise ValueError(f"unknown mode {self.mode}")
 
 
-def make_handler(engine: Engine, self_hotkey: str):
+def make_handler(engine: Engine, self_hotkey: str, keypair=None):
+    """``keypair`` (the miner's hotkey) signs every answer over the exact query bytes received."""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             log.debug(fmt, *args)
@@ -110,7 +112,10 @@ def make_handler(engine: Engine, self_hotkey: str):
             except Exception:
                 return self._send(400, b'{"error":"bad query"}')
             t0 = time.perf_counter()
-            body = engine.respond(q).to_bytes()
+            ans = engine.respond(q)
+            if keypair is not None:
+                sign_answer(keypair, raw, ans)
+            body = ans.to_bytes()
             log.info("answered %s in %.0f ms: %r", caller.hotkey_ss58[:8], 1000 * (time.perf_counter() - t0), q.question[:70])
             self._send(200, body)
 
@@ -145,7 +150,7 @@ async def run(args) -> None:
             log.info("served axon %s:%d on chain: %s", args.external_ip, args.port, getattr(res, "success", res))
         bt.http_auth.configure_verifier(hotkey, trusted_sender_schemes=await trusted_validators(client, args.netuid))
 
-        server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(engine, hotkey))
+        server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(engine, hotkey, wallet.hotkey))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         log.info("miner uid %d (%s mode) listening on :%d, corpus %s", uid, args.mode, args.port, corpus.sha256[:12])
         while True:  # refresh who may query us

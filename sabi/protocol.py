@@ -21,6 +21,7 @@ class Query:
     k: int = MAX_CITATIONS
     corpus_sha256: str = ""
     version: int = PROTOCOL_VERSION
+    target_commitment: str = ""  # sha256(target | salt), see sabi.proof
 
     def to_bytes(self) -> bytes:
         return json.dumps(asdict(self), separators=(",", ":")).encode()
@@ -33,6 +34,7 @@ class Query:
             k=max(1, min(int(d.get("k", MAX_CITATIONS)), MAX_CITATIONS)),
             corpus_sha256=str(d.get("corpus_sha256", "")),
             version=int(d.get("version", PROTOCOL_VERSION)),
+            target_commitment=str(d.get("target_commitment", ""))[:64],
         )
 
 
@@ -47,6 +49,7 @@ class Citation:
 class Answer:
     citations: list[Citation] = field(default_factory=list)
     answer: str = ""
+    signature: str = ""  # miner hotkey signature, see sabi.proof
 
     def to_bytes(self) -> bytes:
         return json.dumps(asdict(self), separators=(",", ":")).encode()
@@ -62,4 +65,4 @@ class Answer:
                 cites.append(Citation(str(c["statute"]), int(c["section"]), str(c.get("quote", ""))))
             except (KeyError, TypeError, ValueError):
                 cites.append(Citation("", -1, ""))
-        return cls(citations=cites, answer=str(d.get("answer", ""))[:4000])
+        return cls(citations=cites, answer=str(d.get("answer", ""))[:4000], signature=str(d.get("signature", ""))[:256])
