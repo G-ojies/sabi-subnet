@@ -1,43 +1,165 @@
-"""Re-score a validator's log and check every number it reported.
+"""Audit a validator from its log: re-score every answer, then check every weight it set.
 
-    python -m sabi.rescore logs/validator-*.jsonl
+    python -m sabi.rescore logs/validator-A.jsonl
+    python -m sabi.rescore logs/validator-A.jsonl --compare logs/validator-B.jsonl
 
 Scoring is deterministic (except the optional answer judge, off by default), so anyone with
-the pinned corpus can recompute each logged score from the question's hidden target and the
-miner's raw answer. Prints per-miner averages and any line where the recomputed score differs.
+the pinned corpus can recompute each logged score from the hidden target and the miner's raw
+answer. The audit then replays the validator's moving averages from those recomputed scores
+and checks that every set of weights it logged is exactly what the averages imply.
+
+That catches the two ways a validator can cheat without lying about a single score:
+
+* favouritism: querying honestly but setting weights that boost a chosen miner;
+* weight copying: setting weights (for example copied from another validator) that its own
+  queries do not support, or setting weights with no queries behind them at all.
+
+``--compare`` puts two validators' recomputed per-miner averages side by side and reports
+their rank agreement (Spearman). Honest validators asking different random questions of the
+same miners should agree closely.
+
+Each log file is one validator run; the moving averages start from zero at the top of it.
+Exit code 1 if any score or weight fails the audit.
 """
 
+from __future__ import annotations
+
+import argparse
 import json
-import sys
 from collections import defaultdict
+from dataclasses import dataclass, field
 
 from .corpus import Corpus
 from .protocol import Answer, Citation
 from .scoring import score
-from .validator import TIMEOUT_S
+
+TIMEOUT_S = 12.0
+ALPHA = 0.1
+TOL = 1e-6
+
+
+def to_weights(ema: dict[int, float]) -> tuple[list[int], list[float]]:
+    """Normalised averages, with the lowest-ranked quarter of miners set to zero.
+    (The validator imports this, so both sides use the same rule.)"""
+    if not ema:
+        return [], []
+    ranked = sorted(ema, key=lambda u: ema[u])
+    kept = dict(ema)
+    for u in ranked[: len(ranked) // 4]:
+        kept[u] = 0.0
+    total = sum(kept.values())
+    if total <= 0:
+        return [], []
+    uids = sorted(kept)
+    return uids, [kept[u] / total for u in uids]
+
+
+@dataclass
+class Audit:
+    answers: int = 0
+    score_mismatches: list[str] = field(default_factory=list)
+    weight_sets: int = 0
+    weight_mismatches: list[str] = field(default_factory=list)
+    means: dict[int, float] = field(default_factory=dict)
+
+    @property
+    def ok(self) -> bool:
+        return not self.score_mismatches and not self.weight_mismatches
+
+
+def audit(rows: list[dict], corpus: Corpus) -> Audit:
+    out = Audit()
+    ema: dict[int, float] = {}
+    per_uid: dict[int, list[float]] = defaultdict(list)
+    for row in rows:
+        if row.get("kind") == "weights":
+            out.weight_sets += 1
+            want_uids, want = to_weights(ema)
+            got = dict(zip(row["uids"], row["weights"]))
+            expected = dict(zip(want_uids, want))
+            if not expected:
+                out.weight_mismatches.append(f"step {row['step']}: set weights with no scored queries behind them")
+                continue
+            for uid in sorted(set(got) | set(expected)):
+                g, e = got.get(uid, 0.0), expected.get(uid, 0.0)
+                if abs(g - e) > TOL:
+                    out.weight_mismatches.append(f"step {row['step']} uid {uid}: set {g:.4f}, its own scores imply {e:.4f}")
+            continue
+        out.answers += 1
+        a = row["answer"]
+        ans = Answer([Citation(**c) for c in a["citations"]], a.get("answer", "")) if a else None
+        s = score(corpus, row["target"], ans, row["latency_s"], TIMEOUT_S)
+        if abs(s.total - row["score"]["total"]) > TOL:
+            out.score_mismatches.append(f"step {row['step']} uid {row['uid']}: logged {row['score']['total']}, recomputed {s.total}")
+        ema[row["uid"]] = (1 - ALPHA) * ema.get(row["uid"], 0.0) + ALPHA * s.total
+        per_uid[row["uid"]].append(s.total)
+    out.means = {u: sum(v) / len(v) for u, v in per_uid.items()}
+    return out
+
+
+def spearman(a: dict[int, float], b: dict[int, float]) -> float:
+    """Rank correlation over the miners both validators scored (average ranks for ties)."""
+    common = sorted(set(a) & set(b))
+    if len(common) < 2:
+        return float("nan")
+
+    def ranks(vals: list[float]) -> list[float]:
+        order = sorted(range(len(vals)), key=lambda i: vals[i])
+        r = [0.0] * len(vals)
+        i = 0
+        while i < len(order):
+            j = i
+            while j + 1 < len(order) and vals[order[j + 1]] == vals[order[i]]:
+                j += 1
+            for k in range(i, j + 1):
+                r[order[k]] = (i + j) / 2
+            i = j + 1
+        return r
+
+    ra, rb = ranks([a[u] for u in common]), ranks([b[u] for u in common])
+    ma, mb = sum(ra) / len(ra), sum(rb) / len(rb)
+    cov = sum((x - ma) * (y - mb) for x, y in zip(ra, rb))
+    va = sum((x - ma) ** 2 for x in ra) ** 0.5
+    vb = sum((y - mb) ** 2 for y in rb) ** 0.5
+    return cov / (va * vb) if va and vb else float("nan")
+
+
+def load(path: str) -> list[dict]:
+    with open(path) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def report(name: str, a: Audit) -> None:
+    for m in a.score_mismatches[:20]:
+        print(f"  SCORE MISMATCH {m}")
+    for m in a.weight_mismatches[:20]:
+        print(f"  WEIGHT MISMATCH {m}")
+    verdict = "PASS" if a.ok else "FAIL"
+    print(f"{name}: {verdict}. {a.answers} answers re-scored ({len(a.score_mismatches)} mismatches), "
+          f"{a.weight_sets} weight sets checked ({len(a.weight_mismatches)} mismatches)")
+    for uid in sorted(a.means):
+        print(f"  uid {uid}: mean {a.means[uid]:.3f}")
 
 
 def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("logs", nargs="+", help="validator log files, one run each")
+    p.add_argument("--compare", help="a second validator's log, to measure agreement with the first")
+    args = p.parse_args()
     corpus = Corpus.load()
-    per_uid: dict[int, list[float]] = defaultdict(list)
-    mismatches = 0
-    lines = 0
-    for path in sys.argv[1:]:
-        for raw in open(path):
-            row = json.loads(raw)
-            lines += 1
-            a = row["answer"]
-            ans = Answer([Citation(**c) for c in a["citations"]], a.get("answer", "")) if a else None
-            s = score(corpus, row["target"], ans, row["latency_s"], TIMEOUT_S)
-            per_uid[row["uid"]].append(s.total)
-            if abs(s.total - row["score"]["total"]) > 1e-6:
-                mismatches += 1
-                print(f"MISMATCH step {row['step']} uid {row['uid']}: logged {row['score']['total']}, recomputed {s.total}")
-    print(f"{lines} scored answers re-checked, {mismatches} mismatches")
-    for uid in sorted(per_uid):
-        v = per_uid[uid]
-        print(f"uid {uid}: mean {sum(v) / len(v):.3f} over {len(v)} queries")
-    sys.exit(1 if mismatches else 0)
+    failed = False
+    first = None
+    for path in args.logs:
+        a = audit(load(path), corpus)
+        report(path, a)
+        failed |= not a.ok
+        first = first or a
+    if args.compare:
+        b = audit(load(args.compare), corpus)
+        report(args.compare, b)
+        failed |= not b.ok
+        print(f"agreement (Spearman rank correlation of per-miner means): {spearman(first.means, b.means):.3f}")
+    raise SystemExit(1 if failed else 0)
 
 
 if __name__ == "__main__":

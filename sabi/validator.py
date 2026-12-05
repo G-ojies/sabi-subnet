@@ -32,11 +32,10 @@ from bittensor._generated import calls
 from .corpus import Corpus
 from .protocol import QUERY_PATH, Answer, Query
 from .questions import LLMGenerator
+from .rescore import ALPHA, TIMEOUT_S, to_weights  # shared with the audit, so both apply one rule
 from .scoring import score
 
 log = logging.getLogger("sabi.validator")
-ALPHA = 0.1  # moving-average weight of each new score
-TIMEOUT_S = 12.0
 
 
 def axon_url(raw: dict) -> str | None:
@@ -64,19 +63,7 @@ def query_one(wallet, miner_hotkey: str, url: str, body: bytes) -> tuple[Answer 
         return None, time.perf_counter() - t0, type(e).__name__
 
 
-def to_weights(ema: dict[int, float]) -> tuple[list[int], list[float]]:
-    """Normalised averages, with the lowest-ranked quarter of miners set to zero."""
-    if not ema:
-        return [], []
-    ranked = sorted(ema, key=lambda u: ema[u])
-    kept = dict(ema)
-    for u in ranked[: len(ranked) // 4]:
-        kept[u] = 0.0
-    total = sum(kept.values())
-    if total <= 0:
-        return [], []
-    uids = sorted(kept)
-    return uids, [kept[u] / total for u in uids]
+# to_weights lives in sabi.rescore so the audit and the validator share one rule.
 
 
 async def set_weights(client, wallet, netuid: int, uids: list[int], weights: list[float]):
@@ -160,6 +147,10 @@ async def run(args) -> None:
                     ok = getattr(res, "success", False)
                     if ok:
                         last_set_block = block
+                    # Logged so anyone can check these weights follow from the scores above.
+                    with logfile.open("a") as f:
+                        f.write(json.dumps({"kind": "weights", "step": step, "block": block, "uids": uids,
+                                            "weights": weights, "ok": bool(ok)}) + "\n")
                     log.info("block %d set weights %s: %s", block, {u: round(w, 3) for u, w in zip(uids, weights)},
                              "ok" if ok else str(getattr(res, "message", res))[:120])
             await asyncio.sleep(args.interval)

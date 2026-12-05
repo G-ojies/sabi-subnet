@@ -12,7 +12,7 @@ Design and rationale: [PROPOSAL.md](PROPOSAL.md).
   - *Relevance gate*: if the hidden section isn't cited, the answer scores 0.
   - *Proof gate*: the citation of the hidden section must carry a genuine 8 to 60 word quote, or the answer scores 0.
   - *Hallucination penalty*: a citation to a section that doesn't exist, or a quote that isn't in the cited section, zeroes the whole answer.
-- **Re-scoring** (`python -m sabi.rescore logs/*.jsonl`): scoring is deterministic, so anyone can recompute every logged score and check the validator.
+- **Validator audit** (`python -m sabi.rescore logs/validator-*.jsonl [--compare other.jsonl]`): scoring is deterministic, so anyone can recompute every logged score, replay the validator's moving averages, and check that every weight it set on chain follows from its own scores. See *Auditing validators* below.
 
 ## Results on a local subtensor
 
@@ -47,6 +47,20 @@ Mechanism flaws found and fixed, all covered by tests (the third is in the next 
 
 The `noquote` and `snippet` miners found a real gap: without the proof gate they kept about 65% of an honest miner's reward while skipping the verified quote, which is the commodity. Validators also draw hidden targets from the OS random source, so miners can't predict them (`--seed` is for test runs only).
 
+## Auditing validators
+
+A validator can cheat without lying about a single score: by setting weights that favour a friend's miner, or by copying another validator's weights instead of querying. So validators log every weight they set next to every score, and `sabi.rescore` checks both. `tests/test_audit.py` simulates validator runs against the same five miners:
+
+| Validator | Audit result |
+|---|---|
+| Honest A and honest B (different random questions) | Both pass. Rank agreement on miners 0.918 (Spearman); both order honest > weak > the rest |
+| Favouritism: honest scores, weak miner's weight boosted | Caught: weights don't follow from its own scores |
+| Weight copier with no queries | Caught: weights with no scored queries behind them |
+| Weight copier with a few token queries | Caught: the copied weights don't match its own averages |
+| One inflated score | Caught: recomputed score differs |
+
+Limit: the audit trusts that logged answers are what miners really sent. The next step is for miners to sign each answer with their hotkey (over the question and the answer), so a validator can't fabricate miner responses either.
+
 ## Question difficulty
 
 `scripts/question_bench.py` builds a held-out set (kept out of the repo so miners can't memorise it): for each hidden section, the offline template question and a question written by `openai/gpt-oss-20b` in everyday English or Nigerian Pidgin, filtered so it shares no 6-word run with the statute. Reference miners on 75 sections (5 Dec 2026):
@@ -65,7 +79,7 @@ The validator uses LLM questions whenever `GROQ_API_KEY` (or `SABI_LLM_API_KEY`)
 
 ```bash
 python -m venv .venv && .venv/bin/pip install bittensor==11.3.2 pytest
-.venv/bin/python -m pytest -q          # 22 tests: scoring, corpus, generators, incentive ordering, adversarial miners
+.venv/bin/python -m pytest -q          # 27 tests: scoring, corpus, generators, incentives, adversarial miners, validator audit
 
 # local chain
 podman run -d --name sabi-localnet -p 9944:9944 ghcr.io/opentensor/subtensor-localnet:main
@@ -75,7 +89,7 @@ podman run -d --name sabi-localnet -p 9944:9944 ghcr.io/opentensor/subtensor-loc
 python -m sabi.miner --wallet W --hotkey miner1 --netuid 2 --network ws://127.0.0.1:9944 \
     --port 8091 --external-ip <LAN IP> --mode honest
 python -m sabi.validator --wallet W --hotkey owner --netuid 2 --network ws://127.0.0.1:9944
-python -m sabi.rescore logs/validator-*.jsonl
+python -m sabi.rescore logs/validator-*.jsonl   # audit scores and weights
 
 # or everything at once (4 miners + validator + on-chain payout + re-score):
 scripts/demo.sh <wallet> <netuid>
