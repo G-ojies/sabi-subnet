@@ -1,6 +1,10 @@
 # Sabi: a Bittensor subnet for grounded legal answers
 
-*Subnet proposal, Bittensor Global Subnet Hackathon (checkpoint 1).*
+*Subnet proposal, 2026 Bittensor Global Hackathon, Track 1: Build a Subnet (checkpoint 1). Updated 6 December 2026.*
+
+Code: [github.com/G-ojies/sabi-subnet](https://github.com/G-ojies/sabi-subnet) (MIT). Status: working miner, validator, scoring, audit and a local-chain run; testnet deployment is next.
+
+> **Pre-existing work (disclosure).** A first version of Sabi was built on 15 to 18 November 2026, before the hackathon opened on 27 November, and has been public since 16 November: the scoring module, a BM25 reference miner, a validator loop, a re-scoring tool, 12 unit tests and a run on a local subtensor. The statute corpus comes from my earlier project Wetin. The git tag `pre-hackathon` marks that line; section 9 lists what has been built since and what is planned.
 
 ## 1. Problem and use case
 
@@ -33,7 +37,7 @@ The value is in the citation and the quote, which can be checked mechanically. T
 
 ```
               ┌──────────────── corpus (versioned, public) ───────────────┐
-              │ 1,460 sections · 8 statutes · Constitution, ACJA 2015,     │
+              │ 1,459 sections · 8 statutes · Constitution, ACJA 2015,     │
               │ Police Act 2020, Child's Rights Act, Labour Act, NDPA 2023,│
               │ Cybercrimes Act 2015, Lagos Tenancy Law (hash-pinned)      │
               └──────────────┬─────────────────────────────┬──────────────┘
@@ -50,14 +54,16 @@ The value is in the citation and the quote, which can be checked mechanically. T
                     └─────────────────┘
 ```
 
-- **Corpus**: a public, versioned JSON file of statute sections (id, statute, section number, title, text), with its SHA-256 hash recorded in the subnet's code and repo. Validators and miners load the same version. The initial corpus already exists: 1,460 sections parsed from official PDFs.
-- **Synapse**: `LegalQuery(question: str, k: int = 3)` → `LegalAnswer(citations: list[{statute, section, quote}], answer: str)`.
+- **Corpus**: a public, versioned JSON file of statute sections (id, statute, section number, title, text), with its SHA-256 hash recorded in the subnet's code and repo. Validators and miners load the same version. The initial corpus already exists: 1,459 sections parsed from official PDFs.
+- **Synapse**: `LegalQuery(question: str, k: int = 3, target_commitment)` → `LegalAnswer(citations: list[{statute, section, quote}], answer: str, signature)`, over hotkey-signed HTTP. Miners only answer hotkeys holding a validator permit.
+- **Proofs**: before asking, the validator puts `sha256(target | salt)` in the query, so the hidden section can't be changed after seeing answers. Each miner signs its answer with its hotkey over the exact query, so a validator can't invent or edit an answer; unsigned answers score 0.
+- **Logs**: every exchange (query, salt, signed answer, score) and every weight-setting is logged, so anyone can audit a validator (section 7).
 
 ## 4. Miner responsibilities
 
 For each query, a miner returns up to `k` ranked citations, each with a short verbatim quote from the cited section, and an optional plain-language answer.
 
-How a miner does this is up to them, which is where competition and improvement happen: BM25, dense embeddings, rerankers, fine-tuned small models, query rewriting for Pidgin and informal English. The reference miner ships a BM25 + embedding hybrid so anyone can start.
+How a miner does this is up to them, which is where competition and improvement happen: BM25, dense embeddings, rerankers, fine-tuned small models, query rewriting for Pidgin and informal English. The reference miner is BM25, so anyone can start, and leaves clear headroom (section 9).
 
 ## 5. Validator responsibilities and evaluation
 
@@ -84,6 +90,8 @@ For each response, with target section `s` and returned citations `c_1..c_k`:
 
 **Relevance gate.** If the hidden section isn't among the miner's top `k` citations, the response scores 0. Without this gate, a miner returning random genuine quotes quickly would collect the quote and latency shares (about 39% of the maximum in our tests) without doing any retrieval. With it, the random miner's average drops to 0.
 
+**Proof gate.** The citation to the hidden section must carry a genuine 8 to 60 word quote from it. Without this, a miner citing the right section with no quote (or a fragment) kept about 65% of the honest reward; adversarial tests found it, and with the gate those miners earn 0.
+
 **Hallucination penalty.** Any citation to a section that doesn't exist, or with a quote that isn't in that section, zeroes the whole response. Fabrication is the failure mode Sabi exists to remove, so it must never pay.
 
 **Why this measures real value.** The retrieval term rewards finding the law that answers the question. The quote term rewards proving it. Neither can be satisfied by fluent text alone.
@@ -97,7 +105,9 @@ For each response, with target section `s` and returned citations `c_1..c_k`:
   - *Copying other miners* fails because every miner gets the same fresh question at the same time, and the question was written moments earlier.
   - *Keyword stuffing and returning every section* fails because only the top `k` count and reciprocal rank decays.
   - *Fabricated quotes* zero the response.
-  - *Validator collusion* is limited because scoring is deterministic and reproducible from the logged question, target and response. Anyone can re-score a validator's logs.
+  - *Copycat miners* relaying the question to an honest miner get nothing: miners only answer validator hotkeys.
+  - *Predicting targets*: validators draw hidden sections from the OS random source.
+- **Validator honesty** (`python -m sabi.rescore`): scoring is deterministic, so anyone can recompute every logged score, open each target commitment, verify each miner signature, replay the moving averages and check that every weight-setting follows from the validator's own scores. In tests this catches inflated scores, favouritism (honest scores, boosted weights for a friend), weight copying (with or without token queries), fabricated answers and targets moved after the fact. `--compare` measures how far two validators agree; two honest validators asking different random questions agree at 0.918 rank correlation.
 
 ## 8. Expected users and ecosystem value
 
@@ -107,15 +117,30 @@ For each response, with target section `s` and returned citations `c_1..c_k`:
 
 The mechanism is not specific to Nigeria. Any jurisdiction's statutes can be added as a corpus version, so the same subnet extends to Ghana, Kenya and beyond.
 
-## 9. Roadmap
+## 9. Evidence and roadmap
 
-| Phase | Deliverable |
+**Local chain, 6 December 2026** (one validator, four miners, 60 questions, signed answers): the audit passed with 240 of 240 signatures valid, and the chain paid honest 3,926,911,600 rao, weak 173,111,277, random-quote 0 and invented-quote 0.
+
+**Question difficulty** (held-out set of 75 sections): the BM25 reference miner scores 0.945 on template questions, 0.454 on everyday-English LLM questions and 0.397 on Nigerian Pidgin. That gap is what better miners compete for.
+
+**Built during the hackathon so far** (after tag `pre-hackathon`, 30 tests):
+
+1. Adversarial miner suite (padding, popular-section, reworded-quote, no-quote, fragment-quote, copycat); none beats honest. It found the no-quote gap, closed by the proof gate.
+2. Unpredictable targets (OS random source).
+3. LLM question generator in English and Pidgin, with an overlap filter, fallback counting and the difficulty benchmark above.
+4. Validator audit: weight-setting replay, favouritism and weight-copier detection, two-validator agreement.
+5. Signed miner answers and committed targets.
+
+**Planned, to 12 January 2027:**
+
+| Step | Deliverable |
 |---|---|
-| Hackathon, week 1 | Corpus loader + hash pinning, synapse, scoring module with unit tests, reference BM25 miner. |
-| Hackathon, week 2 | Validator loop with question generation, local subtensor end-to-end run. |
-| Hackathon, week 3 | Testnet subnet: 3 validators, 10 miners of varied quality, score logs showing the better miners earn more. |
-| Hackathon, week 4 | Re-scoring tool, docs, demo video, pitch. |
-| After | Miner-proposed corpus additions (new statutes verified against an official source URL), more jurisdictions, public API. |
+| Testnet | Create the subnet, publish the NetUID, run validators and at least 5 miners of varied quality with commit-reveal weights, and show that better miners earn more on testnet. |
+| Multi-validator | Two or more validators on testnet, audited against each other with `sabi.rescore --compare`. |
+| Corpus versioning | Documented upgrade path (new hash, announce block, dual-run window) for new statutes and jurisdictions. |
+| First consumer | A small API gateway on a validator, so a real app can query the subnet. First target: the Wetin phone hotline (Nigerian know-your-rights voice line). |
+| Release | Docs, demo video and go-to-market summary. |
+| After | Miner-proposed corpus additions verified against an official source URL, Ghana and Kenya corpora, paid API tiers with free access for legal-aid NGOs. |
 
 ## 10. Prior work by the team
 
