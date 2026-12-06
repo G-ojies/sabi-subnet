@@ -55,6 +55,16 @@ The `noquote` and `snippet` miners found a real gap: without the proof gate they
 
 In `tests/test_gateway.py` (honest, weak, liar and random miners on local HTTP, signed), the gateway put the right section first for 35 of 40 questions, dropped the liar's answer every time, and answered in about 0.3 s. The first app to use it will be the Wetin phone hotline.
 
+## Corpus versions
+
+The statute text is pinned by hash, so adding a statute or a country must not break scores halfway through. `corpus/manifest.json` lists every version with its file, SHA-256 and the block from which validators use it (`sabi.corpus.CorpusSet`):
+
+1. **Announce.** A pull request adds the new corpus file and a manifest entry whose `activate_block` is at least a week of blocks ahead (about 50,400).
+2. **Dual run.** Miners update when they like: they keep every listed version loaded and answer each query with the version it names (`corpus_sha256`). Validators keep asking with the old version until the activation block.
+3. **Activate.** From that block validators ask with the new version. The audit re-scores every logged answer against the version its query named, so old and new logs both still check.
+
+Two rules keep scores comparable, and the loader refuses a manifest that breaks them: versions activate in order, and a section id removed in one version is never reused by a later one (an amended section keeps its id and gets new text). `tests/test_corpus_versions.py` rolls out a synthetic v2 that amends an ACJA section, adds a Ghana constitutional section and removes another.
+
 ## Auditing validators
 
 A validator can cheat without lying about a single score: by setting weights that favour a friend's miner, or by copying another validator's weights instead of querying. So validators log every weight they set next to every score, and `sabi.rescore` checks both. `tests/test_audit.py` simulates validator runs against the same five miners:
@@ -94,7 +104,7 @@ The validator uses LLM questions whenever `GROQ_API_KEY` (or `SABI_LLM_API_KEY`)
 
 ```bash
 python -m venv .venv && .venv/bin/pip install bittensor==11.3.2 pytest
-.venv/bin/python -m pytest -q          # 33 tests: scoring, corpus, generators, incentives, adversarial miners, validator audit, proofs, gateway
+.venv/bin/python -m pytest -q          # 39 tests: scoring, corpus versions, generators, incentives, adversarial miners, validator audit, proofs, gateway
 
 # local chain
 podman run -d --name sabi-localnet -p 9944:9944 ghcr.io/opentensor/subtensor-localnet:main

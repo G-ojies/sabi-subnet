@@ -1,0 +1,10 @@
+{
+ "versions": [
+  {
+   "name": "ng-statutes-v1",
+   "file": "ng-statutes-v1.json",
+   "sha256": "68c53bf6a074219b261dbc1916fb3c2db0bc951ec85596d2965dbc19ac7967c0",
+   "activate_block": 0
+  }
+ ]
+}

@@ -35,7 +35,7 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from .corpus import Corpus
+from .corpus import Corpus, CorpusSet
 from .proof import commitment, verify_answer
 from .protocol import Answer, Citation
 from .scoring import score
@@ -77,7 +77,10 @@ class Audit:
         return not self.score_mismatches and not self.weight_mismatches and not self.proof_failures
 
 
-def audit(rows: list[dict], corpus: Corpus) -> Audit:
+def audit(rows: list[dict], corpus: Corpus | CorpusSet) -> Audit:
+    """``corpus`` may be a CorpusSet: each row is then re-scored against the version its query named."""
+    corpora = corpus if isinstance(corpus, CorpusSet) else None
+    default = corpora.latest if corpora else corpus
     out = Audit()
     ema: dict[int, float] = {}
     per_uid: dict[int, list[float]] = defaultdict(list)
@@ -98,8 +101,15 @@ def audit(rows: list[dict], corpus: Corpus) -> Audit:
         out.answers += 1
         a = row["answer"]
         ans = Answer([Citation(**c) for c in a["citations"]], a.get("answer", ""), a.get("signature", "")) if a else None
-        total = score(corpus, row["target"], ans, row["latency_s"], TIMEOUT_S).total
         where = f"step {row['step']} uid {row['uid']}"
+        corpus = default
+        named = json.loads(row["query"]).get("corpus_sha256", "") if "query" in row else ""
+        if named:
+            corpus = corpora.get(named) if corpora else (default if named == default.sha256 else None)
+            if corpus is None:
+                out.proof_failures.append(f"{where}: query names corpus {named[:12]}, which is not in the manifest")
+                corpus = default
+        total = score(corpus, row["target"], ans, row["latency_s"], TIMEOUT_S).total
         if "query" in row:
             query = row["query"].encode()
             sent = json.loads(query).get("target_commitment", "")
@@ -175,7 +185,7 @@ def main() -> None:
     p.add_argument("logs", nargs="+", help="validator log files, one run each")
     p.add_argument("--compare", help="a second validator's log, to measure agreement with the first")
     args = p.parse_args()
-    corpus = Corpus.load()
+    corpus = CorpusSet.load()
     failed = False
     first = None
     for path in args.logs:

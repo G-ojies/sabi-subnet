@@ -87,3 +87,61 @@ class Corpus:
         body = self._norm.get(section_id)
         q = normalise(quote)
         return bool(body) and bool(q) and q in body
+
+
+MANIFEST = CORPUS_DIR / "manifest.json"
+
+
+class CorpusSet:
+    """Every corpus version in the manifest, so a new version can roll out without a flag day.
+
+    ``corpus/manifest.json`` lists versions, each with a file, its SHA-256 and the block from which
+    validators use it. Validators ask with the version active at the current block and name it
+    in the query (``corpus_sha256``); miners keep every listed version loaded and answer with the
+    one the query names; the audit re-scores each logged row against the version its query named.
+    So between a version being announced and activated, nodes upgrade at their own pace.
+
+    Two rules keep scores comparable across versions, and ``load`` refuses a manifest that
+    breaks them: versions activate in order, and a section id removed in one version is never
+    reused by a later one (an amended section keeps its id and gets new text).
+    """
+
+    def __init__(self, versions: list[dict], corpora: dict[str, Corpus]):
+        self.versions = versions
+        self.by_sha = corpora
+
+    @classmethod
+    def load(cls, manifest: Path | str = MANIFEST) -> "CorpusSet":
+        manifest = Path(manifest)
+        versions = json.loads(manifest.read_text())["versions"]
+        blocks = [int(v["activate_block"]) for v in versions]
+        if blocks != sorted(blocks) or len(set(blocks)) != len(blocks):
+            raise ValueError("manifest versions must activate at strictly increasing blocks")
+        corpora: dict[str, Corpus] = {}
+        retired: set[str] = set()
+        prev: set[str] | None = None
+        for v in versions:
+            c = Corpus.load(manifest.parent / v["file"], pinned=v["sha256"])
+            ids = set(c.by_id)
+            reused = ids & retired
+            if reused:
+                raise ValueError(f"{v['name']} reuses retired section ids: {sorted(reused)[:5]}")
+            if prev is not None:
+                retired |= prev - ids
+            prev = ids
+            corpora[c.sha256] = c
+        return cls(versions, corpora)
+
+    def active(self, block: int) -> Corpus:
+        """The version validators ask with at ``block``."""
+        live = [v for v in self.versions if int(v["activate_block"]) <= block]
+        if not live:
+            raise ValueError(f"no corpus version is active at block {block}")
+        return self.by_sha[live[-1]["sha256"]]
+
+    def get(self, sha256: str) -> Corpus | None:
+        return self.by_sha.get(sha256)
+
+    @property
+    def latest(self) -> Corpus:
+        return self.by_sha[self.versions[-1]["sha256"]]

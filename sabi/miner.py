@@ -35,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import bittensor as bt
 
-from .corpus import Corpus
+from .corpus import Corpus, CorpusSet
 from .protocol import QUERY_PATH, Answer, Citation, Query
 from .proof import sign_answer
 from .retrieval import BM25, answer, best_quote
@@ -129,6 +129,20 @@ def make_handler(engine: Engine, self_hotkey: str, keypair=None):
     return Handler
 
 
+class VersionedEngine:
+    """One engine per corpus version in the manifest; each query is answered with the version it
+    names, so a miner serves old and new validators alike while a new corpus rolls out."""
+
+    def __init__(self, corpora: CorpusSet, mode: str, seed: int = 0):
+        self.engines = {sha: Engine(c, mode, seed) for sha, c in corpora.by_sha.items()}
+        self.default = self.engines[corpora.latest.sha256]
+
+    def respond(self, q: Query) -> Answer:
+        if q.corpus_sha256 and q.corpus_sha256 not in self.engines:
+            return Answer([], "")  # a corpus we don't have: no citations rather than wrong ones
+        return self.engines.get(q.corpus_sha256, self.default).respond(q)
+
+
 async def trusted_validators(client, netuid: int) -> dict[str, int]:
     """Hotkeys allowed to query us: every neuron on the subnet holding a validator permit."""
     neurons = await client.neurons.all(netuid)
@@ -138,8 +152,8 @@ async def trusted_validators(client, netuid: int) -> dict[str, int]:
 async def run(args) -> None:
     wallet = bt.Wallet(name=args.wallet, hotkey=args.hotkey)
     hotkey = wallet.hotkey.ss58_address
-    corpus = Corpus.load()
-    engine = Engine(corpus, args.mode, seed=args.port)
+    corpora = CorpusSet.load()
+    engine = VersionedEngine(corpora, args.mode, seed=args.port)
 
     async with bt.Subtensor(args.network) as client:
         uid = await client.neurons.uid(hotkey, args.netuid)
@@ -152,7 +166,8 @@ async def run(args) -> None:
 
         server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(engine, hotkey, wallet.hotkey))
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        log.info("miner uid %d (%s mode) listening on :%d, corpus %s", uid, args.mode, args.port, corpus.sha256[:12])
+        log.info("miner uid %d (%s mode) listening on :%d, corpora %s", uid, args.mode, args.port,
+                 ", ".join(v["name"] for v in corpora.versions))
         while True:  # refresh who may query us
             await asyncio.sleep(120)
             bt.http_auth.configure_verifier(hotkey, trusted_sender_schemes=await trusted_validators(client, args.netuid))

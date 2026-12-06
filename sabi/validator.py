@@ -29,7 +29,7 @@ from pathlib import Path
 import bittensor as bt
 from bittensor._generated import calls
 
-from .corpus import Corpus
+from .corpus import CorpusSet
 from .protocol import QUERY_PATH, Answer, Query
 from .questions import LLMGenerator
 from .rescore import ALPHA, TIMEOUT_S, to_weights  # shared with the audit, so both apply one rule
@@ -87,11 +87,13 @@ async def set_weights(client, wallet, netuid: int, uids: list[int], weights: lis
 async def run(args) -> None:
     wallet = bt.Wallet(name=args.wallet, hotkey=args.hotkey)
     me = wallet.hotkey.ss58_address
-    corpus = Corpus.load()
+    corpora = CorpusSet.load()
+    corpus = corpora.latest
     # Miners must not be able to predict the hidden section, so targets come from the OS
     # random source unless a seed is given for a reproducible test run.
     rng = random.Random(args.seed) if args.seed is not None else random.SystemRandom()
-    gen = LLMGenerator.from_env(corpus, rng)
+    gens = {sha: LLMGenerator.from_env(c, rng) for sha, c in corpora.by_sha.items()}
+    gen = gens[corpus.sha256]
     logdir = Path(args.logdir)
     logdir.mkdir(parents=True, exist_ok=True)
     logfile = logdir / f"validator-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
@@ -119,6 +121,9 @@ async def run(args) -> None:
                 await asyncio.sleep(args.interval)
                 continue
 
+            # Ask with the corpus version active at this block (see CorpusSet), and name it in the query.
+            corpus = corpora.active(await client.block())
+            gen = gens[corpus.sha256]
             task = gen.next()
             # Commit to the hidden section before asking, so it can't be changed after seeing answers.
             salt = new_salt()
