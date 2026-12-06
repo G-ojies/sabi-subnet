@@ -49,6 +49,12 @@ Mechanism flaws found and fixed, all covered by tests (the third is in the next 
 
 The `noquote` and `snippet` miners found a real gap: without the proof gate they kept about 65% of an honest miner's reward while skipping the verified quote, which is the commodity. Validators also draw hidden targets from the OS random source, so miners can't predict them (`--seed` is for test runs only).
 
+## API gateway (for apps)
+
+`python -m sabi.gateway --wallet W --hotkey validator --netuid N` runs an HTTP endpoint next to a validator, so an app can ask the subnet a question (`POST /ask {"question": "..."}`). It asks the miners with the highest on-chain incentive, keeps only answers signed by the miner's hotkey, drops any answer containing a fabricated citation, and ranks the remaining citations by incentive-weighted agreement. Each citation comes back with its verified quote, the statute's name and the official source link. Miners' free-text answers are not passed on, because they can't be checked. Organic queries carry a random commitment, so miners can't tell them from scored ones. Set `SABI_GATEWAY_KEY` to require a bearer token.
+
+In `tests/test_gateway.py` (honest, weak, liar and random miners on local HTTP, signed), the gateway put the right section first for 35 of 40 questions, dropped the liar's answer every time, and answered in about 0.3 s. The first app to use it will be the Wetin phone hotline.
+
 ## Auditing validators
 
 A validator can cheat without lying about a single score: by setting weights that favour a friend's miner, or by copying another validator's weights instead of querying. So validators log every weight they set next to every score, and `sabi.rescore` checks both. `tests/test_audit.py` simulates validator runs against the same five miners:
@@ -88,7 +94,7 @@ The validator uses LLM questions whenever `GROQ_API_KEY` (or `SABI_LLM_API_KEY`)
 
 ```bash
 python -m venv .venv && .venv/bin/pip install bittensor==11.3.2 pytest
-.venv/bin/python -m pytest -q          # 30 tests: scoring, corpus, generators, incentives, adversarial miners, validator audit, proofs
+.venv/bin/python -m pytest -q          # 33 tests: scoring, corpus, generators, incentives, adversarial miners, validator audit, proofs, gateway
 
 # local chain
 podman run -d --name sabi-localnet -p 9944:9944 ghcr.io/opentensor/subtensor-localnet:main

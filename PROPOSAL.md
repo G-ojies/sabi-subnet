@@ -123,13 +123,14 @@ The mechanism is not specific to Nigeria. Any jurisdiction's statutes can be add
 
 **Question difficulty** (held-out set of 75 sections): the BM25 reference miner scores 0.945 on template questions, 0.454 on everyday-English LLM questions and 0.397 on Nigerian Pidgin. That gap is what better miners compete for.
 
-**Built during the hackathon so far** (after tag `pre-hackathon`, 30 tests):
+**Built during the hackathon so far** (after tag `pre-hackathon`, 33 tests):
 
 1. Adversarial miner suite (padding, popular-section, reworded-quote, no-quote, fragment-quote, copycat); none beats honest. It found the no-quote gap, closed by the proof gate.
 2. Unpredictable targets (OS random source).
 3. LLM question generator in English and Pidgin, with an overlap filter, fallback counting and the difficulty benchmark above.
 4. Validator audit: weight-setting replay, favouritism and weight-copier detection, two-validator agreement.
 5. Signed miner answers and committed targets.
+6. API gateway (`sabi/gateway.py`): apps ask the subnet over HTTP and get back only signed, verified citations ranked by incentive-weighted agreement (35 of 40 right first in local tests; fabricated answers always dropped).
 
 **Planned, to 12 January 2027:**
 
@@ -138,7 +139,7 @@ The mechanism is not specific to Nigeria. Any jurisdiction's statutes can be add
 | Testnet | Create the subnet, publish the NetUID, run validators and at least 5 miners of varied quality with commit-reveal weights, and show that better miners earn more on testnet. |
 | Multi-validator | Two or more validators on testnet, audited against each other with `sabi.rescore --compare`. |
 | Corpus versioning | Documented upgrade path (new hash, announce block, dual-run window) for new statutes and jurisdictions. |
-| First consumer | A small API gateway on a validator, so a real app can query the subnet. First target: the Wetin phone hotline (Nigerian know-your-rights voice line). |
+| First consumer | Connect the Wetin phone hotline (Nigerian know-your-rights voice line) to the gateway on testnet. |
 | Release | Docs, demo video and go-to-market summary. |
 | After | Miner-proposed corpus additions verified against an official source URL, Ghana and Kenya corpora, paid API tiers with free access for legal-aid NGOs. |
 
