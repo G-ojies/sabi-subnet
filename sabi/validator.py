@@ -101,72 +101,81 @@ async def run(args) -> None:
     pool = ThreadPoolExecutor(max_workers=32)
     log.info("validator %s, corpus %s, generator %s, log %s", me[:8], corpus.sha256[:12], gen.name, logfile)
 
-    async with bt.Subtensor(args.network) as client:
-        if await client.neurons.uid(me, args.netuid) is None:
-            raise SystemExit(f"{me} is not registered on netuid {args.netuid}")
-        step = 0
-        last_set_block = -10**9
+    # The public testnet RPC drops connections often: reconnect and carry on, keeping the step
+    # count and moving averages, so a long run survives and the audit still replays one EMA.
+    step = 0
+    last_set_block = -10**9
+    rate_limit = None
+    while args.steps == 0 or step < args.steps:
         try:
-            rate_limit = int(await client.query(("SubtensorModule", "WeightsSetRateLimit"), [args.netuid]))
-        except Exception:
-            rate_limit = 100
-        log.info("weights rate limit: %d blocks", rate_limit)
-        while args.steps == 0 or step < args.steps:
-            step += 1
-            neurons = await client.neurons.all(args.netuid)
-            miners = [(n.uid, n.hotkey, axon_url(n.raw)) for n in neurons if n.hotkey != me]
-            miners = [m for m in miners if m[2]]
-            if not miners:
-                log.info("no miners have served an address yet")
-                await asyncio.sleep(args.interval)
-                continue
+            async with bt.Subtensor(args.network) as client:
+                if await client.neurons.uid(me, args.netuid) is None:
+                    raise SystemExit(f"{me} is not registered on netuid {args.netuid}")
+                if rate_limit is None:
+                    try:
+                        rate_limit = int(await client.query(("SubtensorModule", "WeightsSetRateLimit"), [args.netuid]))
+                    except Exception:
+                        rate_limit = 100
+                    log.info("weights rate limit: %d blocks", rate_limit)
+                while args.steps == 0 or step < args.steps:
+                    step += 1
+                    neurons = await client.neurons.all(args.netuid)
+                    miners = [(n.uid, n.hotkey, axon_url(n.raw)) for n in neurons if n.hotkey != me]
+                    miners = [m for m in miners if m[2]]
+                    if not miners:
+                        log.info("no miners have served an address yet")
+                        await asyncio.sleep(args.interval)
+                        continue
 
-            # Ask with the corpus version active at this block (see CorpusSet), and name it in the query.
-            corpus = corpora.active(await client.block())
-            gen = gens[corpus.sha256]
-            task = gen.next()
-            # Commit to the hidden section before asking, so it can't be changed after seeing answers.
-            salt = new_salt()
-            body = Query(task.question, corpus_sha256=corpus.sha256, target_commitment=commitment(task.target.id, salt)).to_bytes()
-            loop = asyncio.get_running_loop()
-            results = await asyncio.gather(*[
-                loop.run_in_executor(pool, query_one, wallet, hk, url, body) for _, hk, url in miners
-            ])
+                    # Ask with the corpus version active at this block (see CorpusSet), and name it in the query.
+                    corpus = corpora.active(await client.block())
+                    gen = gens[corpus.sha256]
+                    task = gen.next()
+                    # Commit to the hidden section before asking, so it can't be changed after seeing answers.
+                    salt = new_salt()
+                    body = Query(task.question, corpus_sha256=corpus.sha256, target_commitment=commitment(task.target.id, salt)).to_bytes()
+                    loop = asyncio.get_running_loop()
+                    results = await asyncio.gather(*[
+                        loop.run_in_executor(pool, query_one, wallet, hk, url, body) for _, hk, url in miners
+                    ])
 
-            line = []
-            with logfile.open("a") as f:
-                for (uid, hk, _), (ans, lat, err) in zip(miners, results):
-                    signed = verify_answer(hk, body, ans)
-                    if ans is not None and not signed:
-                        s = Score(0.0, 0.0, 0.0, 0.0, False, "answer not signed by the miner's hotkey")
-                    else:
-                        s = score(corpus, task.target.id, ans, lat, TIMEOUT_S)
-                    ema[uid] = (1 - ALPHA) * ema.get(uid, 0.0) + ALPHA * s.total
-                    f.write(json.dumps({
-                        "step": step, "time": time.time(), "uid": uid, "hotkey": hk,
-                        "question": task.question, "generator": task.generator, "style": task.style, "target": task.target.id,
-                        "answer": asdict(ans) if ans else None, "latency_s": round(lat, 4), "error": err,
-                        "query": body.decode(), "salt": salt, "signed": signed,
-                        "score": asdict(s),
-                    }) + "\n")
-                    line.append(f"uid{uid}={s.total:.2f}" + ("!" if s.fabricated else ""))
-            log.info("step %d [%s] %r -> %s", step, task.target.id, task.question[:60], " ".join(line))
-
-            block = await client.block()
-            if step >= args.weights_every and block - last_set_block > rate_limit:
-                uids, weights = to_weights(ema)
-                if uids:
-                    res = await set_weights(client, wallet, args.netuid, uids, weights)
-                    ok = getattr(res, "success", False)
-                    if ok:
-                        last_set_block = block
-                    # Logged so anyone can check these weights follow from the scores above.
+                    line = []
                     with logfile.open("a") as f:
-                        f.write(json.dumps({"kind": "weights", "step": step, "block": block, "uids": uids,
-                                            "weights": weights, "ok": bool(ok)}) + "\n")
-                    log.info("block %d set weights %s: %s", block, {u: round(w, 3) for u, w in zip(uids, weights)},
-                             "ok" if ok else str(getattr(res, "message", res))[:120])
-            await asyncio.sleep(args.interval)
+                        for (uid, hk, _), (ans, lat, err) in zip(miners, results):
+                            signed = verify_answer(hk, body, ans)
+                            if ans is not None and not signed:
+                                s = Score(0.0, 0.0, 0.0, 0.0, False, "answer not signed by the miner's hotkey")
+                            else:
+                                s = score(corpus, task.target.id, ans, lat, TIMEOUT_S)
+                            ema[uid] = (1 - ALPHA) * ema.get(uid, 0.0) + ALPHA * s.total
+                            f.write(json.dumps({
+                                "step": step, "time": time.time(), "uid": uid, "hotkey": hk,
+                                "question": task.question, "generator": task.generator, "style": task.style, "target": task.target.id,
+                                "answer": asdict(ans) if ans else None, "latency_s": round(lat, 4), "error": err,
+                                "query": body.decode(), "salt": salt, "signed": signed,
+                                "score": asdict(s),
+                            }) + "\n")
+                            line.append(f"uid{uid}={s.total:.2f}" + ("!" if s.fabricated else ""))
+                    log.info("step %d [%s] %r -> %s", step, task.target.id, task.question[:60], " ".join(line))
+
+                    block = await client.block()
+                    if step >= args.weights_every and block - last_set_block > rate_limit:
+                        uids, weights = to_weights(ema)
+                        if uids:
+                            res = await set_weights(client, wallet, args.netuid, uids, weights)
+                            ok = getattr(res, "success", False)
+                            if ok:
+                                last_set_block = block
+                            # Logged so anyone can check these weights follow from the scores above.
+                            with logfile.open("a") as f:
+                                f.write(json.dumps({"kind": "weights", "step": step, "block": block, "uids": uids,
+                                                    "weights": weights, "ok": bool(ok)}) + "\n")
+                            log.info("block %d set weights %s: %s", block, {u: round(w, 3) for u, w in zip(uids, weights)},
+                                     "ok" if ok else str(getattr(res, "message", res))[:120])
+                    await asyncio.sleep(args.interval)
+        except Exception as e:  # SystemExit (not registered) is not an Exception, so it still stops
+            log.warning("chain connection lost at step %d (%s: %s), reconnecting in 15 s", step, type(e).__name__, str(e)[:120])
+            await asyncio.sleep(15)
 
 
 def main() -> None:

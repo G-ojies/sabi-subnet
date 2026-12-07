@@ -155,22 +155,37 @@ async def run(args) -> None:
     corpora = CorpusSet.load()
     engine = VersionedEngine(corpora, args.mode, seed=args.port)
 
-    async with bt.Subtensor(args.network) as client:
-        uid = await client.neurons.uid(hotkey, args.netuid)
-        if uid is None:
-            raise SystemExit(f"hotkey {hotkey} is not registered on netuid {args.netuid}")
-        if not args.no_serve:
-            res = await client.execute(bt.ServeAxon(netuid=args.netuid, ip=args.external_ip, port=args.port), wallet)
-            log.info("served axon %s:%d on chain: %s", args.external_ip, args.port, getattr(res, "success", res))
-        bt.http_auth.configure_verifier(hotkey, trusted_sender_schemes=await trusted_validators(client, args.netuid))
+    # Startup needs the chain (uid, axon, validator list); the testnet RPC drops often, so retry.
+    for attempt in range(1, 11):
+        try:
+            async with bt.Subtensor(args.network) as client:
+                uid = await client.neurons.uid(hotkey, args.netuid)
+                if uid is None:
+                    raise SystemExit(f"hotkey {hotkey} is not registered on netuid {args.netuid}")
+                if not args.no_serve:
+                    res = await client.execute(bt.ServeAxon(netuid=args.netuid, ip=args.external_ip, port=args.port), wallet)
+                    log.info("served axon %s:%d on chain: %s", args.external_ip, args.port, getattr(res, "success", res))
+                trusted = await trusted_validators(client, args.netuid)
+            break
+        except Exception as e:
+            log.warning("startup chain call failed (try %d: %s), retrying in 15 s", attempt, str(e)[:120])
+            await asyncio.sleep(15)
+    else:
+        raise SystemExit("could not reach the chain")
+    bt.http_auth.configure_verifier(hotkey, trusted_sender_schemes=trusted)
 
-        server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(engine, hotkey, wallet.hotkey))
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        log.info("miner uid %d (%s mode) listening on :%d, corpora %s", uid, args.mode, args.port,
-                 ", ".join(v["name"] for v in corpora.versions))
-        while True:  # refresh who may query us
-            await asyncio.sleep(120)
-            bt.http_auth.configure_verifier(hotkey, trusted_sender_schemes=await trusted_validators(client, args.netuid))
+    server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(engine, hotkey, wallet.hotkey))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    log.info("miner uid %d (%s mode) listening on :%d, corpora %s", uid, args.mode, args.port,
+             ", ".join(v["name"] for v in corpora.versions))
+    while True:  # refresh who may query us; on a dropped connection keep the last list
+        await asyncio.sleep(120)
+        try:
+            async with bt.Subtensor(args.network) as client:
+                trusted = await trusted_validators(client, args.netuid)
+            bt.http_auth.configure_verifier(hotkey, trusted_sender_schemes=trusted)
+        except Exception as e:
+            log.warning("validator list refresh failed (%s), keeping the last one", str(e)[:120])
 
 
 def main() -> None:
