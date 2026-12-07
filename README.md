@@ -2,7 +2,7 @@
 
 A Bittensor subnet that rewards **grounded legal answers**: given a plain-language question, return the exact statute section that answers it, with a quote that is provably in that section. Inventing law never pays.
 
-Design and rationale: [PROPOSAL.md](PROPOSAL.md).
+Design and rationale: [PROPOSAL.md](PROPOSAL.md). Demo video (4 min, testnet subnet 683): https://youtu.be/Vh2kxdebq58
 
 ## How it works
 
