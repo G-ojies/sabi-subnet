@@ -44,6 +44,16 @@ def test_fabricated_answers_are_dropped_and_agreement_ranks():
     assert out["citations"][0]["source"] == a.url and out["citations"][0]["quote"] in a.text
 
 
+def test_zero_incentive_falls_back_to_equal_weights():
+    # A fresh subnet has paid no incentive yet: agreement must still rank and show support.
+    a, b = _sec(10), _sec(200)
+    out = aggregate(C, [(Miner(1, "h1", "u", 0.0), Answer([_cite(a), _cite(b)])),
+                        (Miner(2, "h2", "u", 0.0), Answer([_cite(a)]))])
+    assert out["uniform_weights"] is True
+    assert out["citations"][0]["section"] == a.number and out["citations"][0]["support"] == 1.0
+    assert 0 < out["citations"][1]["support"] < 1
+
+
 @pytest.fixture(scope="module")
 def gateway_url():
     servers, miners = [], []

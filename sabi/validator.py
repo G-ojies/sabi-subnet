@@ -159,10 +159,13 @@ async def run(args) -> None:
                     log.info("step %d [%s] %r -> %s", step, task.target.id, task.question[:60], " ".join(line))
 
                     block = await client.block()
-                    if step >= args.weights_every and block - last_set_block > rate_limit:
+                    if step >= args.weights_every and block - last_set_block > rate_limit + 3:  # margin: our block read can lag the chain's
                         uids, weights = to_weights(ema)
                         if uids:
-                            res = await set_weights(client, wallet, args.netuid, uids, weights)
+                            try:
+                                res = await set_weights(client, wallet, args.netuid, uids, weights)
+                            except bt.ChainError as e:  # e.g. rate limit: a refused set, not a lost connection
+                                res = e
                             ok = getattr(res, "success", False)
                             if ok:
                                 last_set_block = block

@@ -61,7 +61,10 @@ def aggregate(corpus: Corpus, replies: list[tuple[Miner, Answer | None]], k: int
     support: dict[str, float] = {}
     quotes: dict[str, tuple[float, str]] = {}
     used = dropped = 0
-    total_weight = sum(max(m.weight, 0.0) for m, a in replies if a is not None) or 1.0
+    # Before the first epoch pays out every incentive is 0: weigh the miners equally then.
+    uniform = not any(m.weight > 0 for m, a in replies if a is not None)
+    wt = (lambda m: 1.0) if uniform else (lambda m: max(m.weight, 0.0))
+    total_weight = 0.0  # over the answers that survive the checks
     for m, ans in replies:
         if ans is None:
             continue
@@ -71,7 +74,8 @@ def aggregate(corpus: Corpus, replies: list[tuple[Miner, Answer | None]], k: int
             dropped += 1
             continue
         used += 1
-        w = max(m.weight, 0.0) or 1e-9
+        w = wt(m) or 1e-9
+        total_weight += w
         for rank, (sid, c) in enumerate(zip(ids, cites), start=1):
             support[sid] = support.get(sid, 0.0) + w / rank
             if w > quotes.get(sid, (-1.0, ""))[0]:
@@ -82,9 +86,9 @@ def aggregate(corpus: Corpus, replies: list[tuple[Miner, Answer | None]], k: int
         s = corpus.by_id[sid]
         out.append({
             "statute": s.statute, "statute_name": s.statute_name, "section": s.number, "title": s.title,
-            "quote": quotes[sid][1], "source": s.url, "support": round(min(support[sid] / total_weight, 1.0), 3),
+            "quote": quotes[sid][1], "source": s.url, "support": round(min(support[sid] / (total_weight or 1.0), 1.0), 3),
         })
-    return {"citations": out, "miners_used": used, "miners_dropped": dropped}
+    return {"citations": out, "miners_used": used, "miners_dropped": dropped, "uniform_weights": uniform}
 
 
 class Gateway:
@@ -176,7 +180,15 @@ def chain_miners(network: str, netuid: int, me: str, refresh_s: float = 60.0) ->
                 log.warning("miner refresh failed: %s", e)
             time.sleep(refresh_s)
 
-    cache[:] = asyncio.run(load())
+    for attempt in range(1, 11):  # public testnet RPC often drops the handshake
+        try:
+            cache[:] = asyncio.run(load())
+            break
+        except Exception as e:  # noqa: BLE001
+            if attempt == 10:
+                raise
+            log.warning("miner load failed (%s), retry %d", type(e).__name__, attempt)
+            time.sleep(min(5 * attempt, 30))
     threading.Thread(target=loop, daemon=True).start()
     return lambda: list(cache)
 
