@@ -34,6 +34,24 @@ Mechanism flaws found and fixed, all covered by tests (the third is in the next 
 1. **Title leakage.** Questions written from section titles let a miner that only indexes titles beat full-text retrieval (95% vs 88% top-1). The offline generator now builds questions from distinctive words in the section body that are not in its title (title-only top-1 fell to 0%), and the LLM generator paraphrases into everyday English or Pidgin and discards anything sharing 6 consecutive words with the statute.
 2. **Paid for doing nothing.** Before the relevance gate, a miner returning random genuine quotes earned 0.39 of the maximum from the quote and latency terms. With the gate it earns 0.
 
+## Results on Bittensor testnet
+
+Subnet **netuid 683** on testnet, created 7 Dec 2026. One validator (the owner hotkey, uid 0) and five miners, all run from this repo with `scripts/testnet_setup.sh` and `scripts/testnet_run.sh`. The validator asked 597 questions over almost six hours (10:50 to 16:37 WAT), set weights 11 times, and the chain paid out by those weights:
+
+| uid | Miner | Mean score | English (269) | Pidgin (270) | Template (58) | On-chain incentive | Emission (α, rao) |
+|---|---|---|---|---|---|---|---|
+| 1 | `honest`: BM25 + verbatim quotes | 0.527 | 0.515 | 0.457 | 0.906 | 45,998 | 103,599,909,753 |
+| 2 | `weak`: first 30 words of each section | 0.231 | 0.268 | 0.211 | 0.155 | 19,536 | 44,000,913,789 |
+| 3 | `random`: real quotes from random sections | 0.000 | 0 | 0 | 0 | 0 | 0 |
+| 4 | `liar`: right section, invented quote | 0.000 | 0 | 0 | 0 | 0 | 0 |
+| 5 | `paraphrase`: right section, reworded quote | 0.000 | 0 | 0 | 0 | 0 | 0 |
+
+- **Audit:** `python -m sabi.rescore logs/validator-20261207-105013.jsonl` re-scored all 2,985 answers and replayed all 11 weight sets: 0 mismatches, every answer carried a valid miner signature, 0 proof failures.
+- **Fabrication is caught every time:** all 597 answers from `liar` and all 597 from `paraphrase` were flagged as fabricated and scored 0, so neither was paid.
+- **Harder questions than on the local chain.** These questions are written by an LLM (`openai/gpt-oss-20b` on Groq) as everyday English or Nigerian Pidgin that shares no 6-word run with the statute; 58 fell back to the template generator when the LLM call failed. The honest BM25 miner scores 0.906 on template questions but about 0.5 on paraphrased ones: exactly the gap better retrieval miners are paid to close.
+- **Final on-chain weights** from the validator: honest 0.676, weak 0.324. Commit-reveal is on, as testnet sets it for new subnets.
+- **Network limits:** the machine sits behind a phone hotspot, so miners publish a LAN address and only this validator can reach them. An outside validator would need miners with public addresses.
+
 ## Adversarial miners
 
 `tests/test_adversaries.py` runs miners that try to earn without doing the work, on 200 questions, through the same wire format a validator receives (honest scores 0.94):
