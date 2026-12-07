@@ -49,7 +49,7 @@ Subnet **netuid 683** on testnet, created 7 Dec 2026. One validator (the owner h
 - **Audit:** `python -m sabi.rescore logs/validator-20261207-105013.jsonl` re-scored all 2,985 answers and replayed all 11 weight sets: 0 mismatches, every answer carried a valid miner signature, 0 proof failures.
 - **Fabrication is caught every time:** all 597 answers from `liar` and all 597 from `paraphrase` were flagged as fabricated and scored 0, so neither was paid.
 - **Harder questions than on the local chain.** These questions are written by an LLM (`openai/gpt-oss-20b` on Groq) as everyday English or Nigerian Pidgin that shares no 6-word run with the statute; 58 fell back to the template generator when the LLM call failed. The honest BM25 miner scores 0.906 on template questions but about 0.5 on paraphrased ones: exactly the gap better retrieval miners are paid to close.
-- **Final on-chain weights** from the validator: honest 0.676, weak 0.324. Commit-reveal is on, as testnet sets it for new subnets.
+- **Final on-chain weights** from the validator (block 8,609,608): honest 0.925, weak 0.075. Commit-reveal is on, as testnet sets it for new subnets.
 - **Network limits:** the machine sits behind a phone hotspot, so miners publish a LAN address and only this validator can reach them. An outside validator would need miners with public addresses.
 
 ## Adversarial miners
@@ -122,7 +122,7 @@ The validator uses LLM questions whenever `GROQ_API_KEY` (or `SABI_LLM_API_KEY`)
 
 ```bash
 python -m venv .venv && .venv/bin/pip install bittensor==11.3.2 pytest
-.venv/bin/python -m pytest -q          # 39 tests: scoring, corpus versions, generators, incentives, adversarial miners, validator audit, proofs, gateway
+.venv/bin/python -m pytest -q          # 40 tests: scoring, corpus versions, generators, incentives, adversarial miners, validator audit, proofs, gateway
 
 # local chain
 podman run -d --name sabi-localnet -p 9944:9944 ghcr.io/opentensor/subtensor-localnet:main
